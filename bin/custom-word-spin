@@ -1,0 +1,488 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="1.0.0"
+THEMES_DIR="${CWS_THEMES_DIR:-$(dirname "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")")/themes}"
+CLAUDE_SETTINGS="$HOME/.claude/settings.json"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+DIM='\033[2m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+# Language metadata
+# (bash 3.2 호환: macOS 기본 bash에는 연관 배열이 없다)
+lang_label() { case "$1" in en) echo "English" ;; ko) echo "한국어" ;; *) echo "$1" ;; esac; }
+lang_flag()  { case "$1" in ko) echo "🇰🇷" ;; *) echo "🌐" ;; esac; }
+
+usage() {
+  cat <<EOF
+${BOLD}custom-word-spin${NC} v${VERSION} — Meaningful spinner words for Claude Code
+
+${BOLD}USAGE${NC}
+  custom-word-spin <command> [options]
+
+${BOLD}COMMANDS${NC}
+  install             Interactive install (language → theme picker)
+  install <theme>     Install a specific theme directly
+  list                List all available themes
+  preview <theme>     Preview spinner words in a theme
+  mix <t1> <t2> ...   Mix multiple themes together
+  current             Show currently installed spinner words
+  reset               Remove custom spinner words
+  themes-dir          Show themes directory path
+
+${BOLD}OPTIONS${NC}
+  --mode <mode>       "replace" (default) or "append" to built-in verbs
+  --help, -h          Show this help
+  --version, -v       Show version
+
+${BOLD}EXAMPLES${NC}
+  custom-word-spin install
+  custom-word-spin install zen
+  custom-word-spin preview motivation
+  custom-word-spin mix coffee zen stoic --mode append
+  custom-word-spin reset
+
+EOF
+}
+
+# Ensure jq is available
+require_jq() {
+  if ! command -v jq &>/dev/null; then
+    echo -e "${RED}Error:${NC} jq is required but not installed."
+    echo "  brew install jq"
+    exit 1
+  fi
+}
+
+# Get available languages from theme files
+_get_languages() {
+  local langs=()
+  for theme_file in "$THEMES_DIR"/*.json; do
+    [ -f "$theme_file" ] || continue
+    local lang
+    lang=$(jq -r '.lang // "en"' "$theme_file")
+    if [[ ! " ${langs[*]:-} " =~ " ${lang} " ]]; then
+      langs+=("$lang")
+    fi
+  done
+  echo "${langs[@]}"
+}
+
+# Get themes for a specific language
+_get_themes_for_lang() {
+  local target_lang="$1"
+  local themes=()
+  for theme_file in "$THEMES_DIR"/*.json; do
+    [ -f "$theme_file" ] || continue
+    local lang
+    lang=$(jq -r '.lang // "en"' "$theme_file")
+    if [ "$lang" = "$target_lang" ]; then
+      themes+=("$(basename "$theme_file" .json)")
+    fi
+  done
+  echo "${themes[@]}"
+}
+
+# Arrow-key selector: returns selected index
+# Usage: _select "prompt" "${options[@]}"
+_select() {
+  local prompt="$1"
+  shift
+  local options=("$@")
+  local selected=0
+  local count=${#options[@]}
+
+  # Hide cursor
+  tput civis 2>/dev/null || true
+
+  # Cleanup on exit
+  trap 'tput cnorm 2>/dev/null || true' RETURN
+
+  echo -e "$prompt"
+  echo ""
+
+  while true; do
+    # Render options
+    for ((i = 0; i < count; i++)); do
+      if [ $i -eq $selected ]; then
+        printf "\r  ${CYAN}❯${NC} ${BOLD}%s${NC}  \n" "${options[$i]}"
+      else
+        printf "\r    ${DIM}%s${NC}  \n" "${options[$i]}"
+      fi
+    done
+
+    # Read keypress
+    IFS= read -rsn1 key
+    if [[ "$key" == $'\x1b' ]]; then
+      read -rsn2 key
+      case "$key" in
+        '[A') ((selected > 0)) && ((selected--)) ;;          # Up
+        '[B') ((selected < count - 1)) && ((selected++)) ;;  # Down
+      esac
+    elif [[ "$key" == "" ]]; then
+      # Enter pressed
+      break
+    fi
+
+    # Move cursor back up to redraw
+    printf "\033[%dA" "$count"
+  done
+
+  # Show cursor
+  tput cnorm 2>/dev/null || true
+
+  return $selected
+}
+
+# Interactive install flow: language → theme → confirm
+cmd_install_interactive() {
+  local mode="${1:-replace}"
+
+  echo ""
+  echo -e "${BOLD}custom-word-spin${NC} installer"
+  echo -e "${DIM}Pick a language, then choose a theme.${NC}"
+  echo ""
+
+  # Step 1: Language selection
+  local langs_raw
+  langs_raw=$(_get_languages)
+  local langs=($langs_raw)
+
+  local lang_options=()
+  for lang in "${langs[@]}"; do
+    local flag; flag="$(lang_flag "$lang")"
+    local label; label="$(lang_label "$lang")"
+    lang_options+=("${flag}  ${label}")
+  done
+
+  _select "${BOLD}Language:${NC}" "${lang_options[@]}"
+  local lang_idx=$?
+  local chosen_lang="${langs[$lang_idx]}"
+
+  echo ""
+
+  # Step 2: Theme selection for chosen language
+  local themes_raw
+  themes_raw=$(_get_themes_for_lang "$chosen_lang")
+  local themes=($themes_raw)
+
+  local theme_options=()
+  for theme in "${themes[@]}"; do
+    local theme_file="$THEMES_DIR/${theme}.json"
+    local desc
+    desc=$(jq -r '.description // ""' "$theme_file")
+    local count
+    count=$(jq '.verbs | length' "$theme_file")
+    theme_options+=("${theme}  ${DIM}— ${desc} (${count})${NC}")
+  done
+
+  _select "${BOLD}Theme:${NC}" "${theme_options[@]}"
+  local theme_idx=$?
+  local chosen_theme="${themes[$theme_idx]}"
+
+  echo ""
+
+  # Step 3: Preview a few words
+  local theme_file="$THEMES_DIR/${chosen_theme}.json"
+  local sample
+  sample=$(jq -r '.verbs[:5][]' "$theme_file")
+
+  echo -e "  ${DIM}Sample:${NC}"
+  while IFS= read -r verb; do
+    echo -e "    ${YELLOW}⠹${NC} ${verb}..."
+  done <<< "$sample"
+  echo ""
+
+  # Step 4: Confirm
+  echo -ne "  Install ${CYAN}${chosen_theme}${NC}? ${DIM}[Y/n]${NC} "
+  read -rn1 confirm
+  echo ""
+
+  if [[ "${confirm:-y}" =~ ^[Yy]?$ ]]; then
+    local verbs
+    verbs=$(jq '.verbs' "$theme_file")
+    _write_settings "$verbs" "$mode"
+
+    local total
+    total=$(jq '.verbs | length' "$theme_file")
+    echo ""
+    echo -e "  ${GREEN}✓${NC} Installed ${CYAN}${chosen_theme}${NC} (${total} words, mode: ${mode})"
+    echo -e "  ${DIM}Restart Claude Code to see changes.${NC}"
+  else
+    echo -e "  ${DIM}Cancelled.${NC}"
+  fi
+
+  echo ""
+}
+
+# List all themes grouped by language
+cmd_list() {
+  local langs_raw
+  langs_raw=$(_get_languages)
+  local langs=($langs_raw)
+
+  for lang in "${langs[@]}"; do
+    local flag; flag="$(lang_flag "$lang")"
+    local label; label="$(lang_label "$lang")"
+
+    echo -e "${BOLD}${flag}  ${label}${NC}"
+    echo ""
+
+    for theme_file in "$THEMES_DIR"/*.json; do
+      [ -f "$theme_file" ] || continue
+      local file_lang
+      file_lang=$(jq -r '.lang // "en"' "$theme_file")
+      [ "$file_lang" != "$lang" ] && continue
+
+      local name
+      name=$(basename "$theme_file" .json)
+      local description
+      description=$(jq -r '.description // "No description"' "$theme_file")
+      local count
+      count=$(jq '.verbs | length' "$theme_file")
+
+      echo -e "    ${CYAN}${name}${NC} ${DIM}(${count} words)${NC}"
+      echo -e "    ${DIM}${description}${NC}"
+      echo ""
+    done
+  done
+}
+
+# Preview a theme
+cmd_preview() {
+  local theme="$1"
+  local theme_file="$THEMES_DIR/${theme}.json"
+
+  if [ ! -f "$theme_file" ]; then
+    echo -e "${RED}Error:${NC} Theme '${theme}' not found."
+    echo "Run 'custom-word-spin list' to see available themes."
+    exit 1
+  fi
+
+  local description
+  description=$(jq -r '.description // ""' "$theme_file")
+
+  echo -e "${BOLD}Theme: ${CYAN}${theme}${NC}"
+  [ -n "$description" ] && echo -e "${DIM}${description}${NC}"
+  echo ""
+
+  local verbs
+  verbs=$(jq -r '.verbs[]' "$theme_file")
+  local verb_array=()
+  while IFS= read -r verb; do
+    verb_array+=("$verb")
+  done <<< "$verbs"
+
+  local total=${#verb_array[@]}
+  local show_count=$((total < 12 ? total : 12))
+
+  echo -e "${DIM}Preview (showing ${show_count}/${total} words):${NC}"
+  echo ""
+
+  for ((i = 0; i < show_count; i++)); do
+    local verb="${verb_array[$i]}"
+    local frames=("⠋" "⠙" "⠹" "⠸" "⠼" "⠴" "⠦" "⠧" "⠇" "⠏")
+    for frame in "${frames[@]}"; do
+      printf "\r  ${YELLOW}%s${NC} ${verb}..." "$frame"
+      sleep 0.05
+    done
+    printf "\r  ${GREEN}✓${NC} ${verb}...            \n"
+  done
+
+  if [ "$total" -gt "$show_count" ]; then
+    echo ""
+    echo -e "  ${DIM}...and $((total - show_count)) more words${NC}"
+  fi
+  echo ""
+}
+
+# Install a specific theme directly
+cmd_install_direct() {
+  local theme="$1"
+  local mode="${2:-replace}"
+  local theme_file="$THEMES_DIR/${theme}.json"
+
+  if [ ! -f "$theme_file" ]; then
+    echo -e "${RED}Error:${NC} Theme '${theme}' not found."
+    exit 1
+  fi
+
+  local verbs
+  verbs=$(jq '.verbs' "$theme_file")
+
+  _write_settings "$verbs" "$mode"
+
+  local count
+  count=$(jq '.verbs | length' "$theme_file")
+  echo -e "${GREEN}✓${NC} Installed theme ${CYAN}${theme}${NC} (${count} words, mode: ${mode})"
+  echo -e "${DIM}  Restart Claude Code to see changes.${NC}"
+}
+
+# Mix multiple themes
+cmd_mix() {
+  # 전역 파서가 --mode를 먼저 가져가므로 MODE를 기본값으로 쓴다
+  local mode="${MODE:-replace}"
+  local themes=()
+
+  for arg in "$@"; do
+    if [ "$arg" = "--mode" ]; then
+      continue
+    elif [ "${prev_arg:-}" = "--mode" ]; then
+      mode="$arg"
+      prev_arg="$arg"
+      continue
+    else
+      themes+=("$arg")
+    fi
+    prev_arg="$arg"
+  done
+
+  if [ ${#themes[@]} -lt 2 ]; then
+    echo -e "${RED}Error:${NC} Provide at least 2 themes to mix."
+    exit 1
+  fi
+
+  local mixed_verbs="[]"
+  for theme in "${themes[@]}"; do
+    local theme_file="$THEMES_DIR/${theme}.json"
+    if [ ! -f "$theme_file" ]; then
+      echo -e "${RED}Error:${NC} Theme '${theme}' not found."
+      exit 1
+    fi
+    mixed_verbs=$(echo "$mixed_verbs" | jq --argjson new "$(jq '.verbs' "$theme_file")" '. + $new | unique')
+  done
+
+  _write_settings "$mixed_verbs" "$mode"
+
+  local count
+  count=$(echo "$mixed_verbs" | jq 'length')
+  echo -e "${GREEN}✓${NC} Mixed ${#themes[@]} themes (${count} unique words, mode: ${mode})"
+  echo -e "${DIM}  Themes: ${themes[*]}${NC}"
+  echo -e "${DIM}  Restart Claude Code to see changes.${NC}"
+}
+
+# Show current settings
+cmd_current() {
+  if [ ! -f "$CLAUDE_SETTINGS" ]; then
+    echo -e "${DIM}No Claude Code settings found.${NC}"
+    return
+  fi
+
+  local spinner
+  spinner=$(jq '.spinnerVerbs // null' "$CLAUDE_SETTINGS")
+
+  if [ "$spinner" = "null" ]; then
+    echo -e "${DIM}Using default Claude Code spinner words.${NC}"
+    return
+  fi
+
+  local mode
+  mode=$(echo "$spinner" | jq -r '.mode // "replace"')
+  local verbs
+  verbs=$(echo "$spinner" | jq -r '.verbs[]' 2>/dev/null)
+
+  echo -e "${BOLD}Current spinner words${NC} ${DIM}(mode: ${mode})${NC}"
+  echo ""
+  while IFS= read -r verb; do
+    echo -e "  ${CYAN}•${NC} ${verb}"
+  done <<< "$verbs"
+  echo ""
+}
+
+# Reset to defaults
+cmd_reset() {
+  if [ ! -f "$CLAUDE_SETTINGS" ]; then
+    echo -e "${DIM}No settings to reset.${NC}"
+    return
+  fi
+
+  local updated
+  updated=$(jq 'del(.spinnerVerbs)' "$CLAUDE_SETTINGS")
+  echo "$updated" > "$CLAUDE_SETTINGS"
+
+  echo -e "${GREEN}✓${NC} Reset to default spinner words."
+  echo -e "${DIM}  Restart Claude Code to see changes.${NC}"
+}
+
+# Write spinner settings to Claude Code config
+_write_settings() {
+  local verbs="$1"
+  local mode="$2"
+
+  mkdir -p "$(dirname "$CLAUDE_SETTINGS")"
+
+  if [ ! -f "$CLAUDE_SETTINGS" ]; then
+    echo '{}' > "$CLAUDE_SETTINGS"
+  fi
+
+  local updated
+  updated=$(jq --argjson verbs "$verbs" --arg mode "$mode" \
+    '.spinnerVerbs = { "mode": $mode, "verbs": $verbs }' "$CLAUDE_SETTINGS")
+
+  echo "$updated" > "$CLAUDE_SETTINGS"
+}
+
+# --- Main ---
+
+require_jq
+
+MODE="replace"
+POSITIONAL=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --help|-h) usage; exit 0 ;;
+    --version|-v) echo "custom-word-spin v${VERSION}"; exit 0 ;;
+    --mode) MODE="$2"; shift 2 ;;
+    *) POSITIONAL+=("$1"); shift ;;
+  esac
+done
+
+set -- "${POSITIONAL[@]:-}"
+
+COMMAND="${1:-}"
+
+case "$COMMAND" in
+  list)
+    cmd_list
+    ;;
+  preview)
+    [ -z "${2:-}" ] && { echo -e "${RED}Error:${NC} Specify a theme. Run 'custom-word-spin list'."; exit 1; }
+    cmd_preview "$2"
+    ;;
+  install)
+    if [ -n "${2:-}" ]; then
+      cmd_install_direct "$2" "$MODE"
+    else
+      cmd_install_interactive "$MODE"
+    fi
+    ;;
+  mix)
+    shift
+    cmd_mix "$@"
+    ;;
+  current)
+    cmd_current
+    ;;
+  reset)
+    cmd_reset
+    ;;
+  themes-dir)
+    echo "$THEMES_DIR"
+    ;;
+  "")
+    usage
+    ;;
+  *)
+    echo -e "${RED}Error:${NC} Unknown command '${COMMAND}'"
+    echo "Run 'custom-word-spin --help' for usage."
+    exit 1
+    ;;
+esac

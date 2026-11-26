@@ -1,0 +1,27 @@
+{
+  "name": "Dev Humor",
+  "description": "The lighter side of shipping code. Laugh while you wait.",
+  "lang": "en",
+  "verbs": [
+    "Mass-importing node_modules",
+    "Mass-refactoring to AI",
+    "Blaming the intern",
+    "Consulting Stack Overflow",
+    "Rewriting in Rust",
+    "Deleting node_modules",
+    "Negotiating with the compiler",
+    "Bribing the CI",
+    "Yak-shaving",
+    "Bikeshedding",
+    "Rubber-ducking",
+    "Appeasing the linter",
+    "Unminifying feelings",
+    "Deploying to production on Friday",
+    "Reverting the revert",
+    "Googling the error message",
+    "Praying to the demo gods",
+    "Cargo-culting",
+    "Micro-optimizing vibes",
+    "Shift-left blaming"
+  ]
+}
