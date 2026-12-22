@@ -21,7 +21,11 @@ ln -s "$(pwd)/bin/custom-word-spin" /usr/local/bin/custom-word-spin
 alias cws=custom-word-spin   # add to ~/.zshrc or ~/.bashrc
 ```
 
-Windows: run it from Git Bash or WSL.
+Windows: run it from Git Bash or WSL. In Git Bash, `ln -s` makes a copy instead of a link, so add the folder to your PATH instead:
+
+```bash
+echo "export PATH=\"\$PATH:$(pwd)/bin\"" >> ~/.bashrc
+```
 
 ### Requirements
 

@@ -54,11 +54,26 @@ EOF
 
 # Ensure jq is available
 require_jq() {
-  if ! command -v jq &>/dev/null; then
+  if ! type -P jq &>/dev/null; then
     echo -e "${RED}Error:${NC} jq is required but not installed."
-    echo "  brew install jq"
+    echo "  macOS:   brew install jq"
+    echo "  Linux:   apt install jq"
+    echo "  Windows: winget install jqlang.jq"
     exit 1
   fi
+}
+
+# Windows용 jq는 줄 끝에 CR을 붙인다. 화면이 깨지지 않게 모든 jq 출력에서 뺀다.
+jq() { command jq "$@" | tr -d '\r'; }
+
+require_themes() {
+  local f
+  for f in "$THEMES_DIR"/*.json; do
+    [ -f "$f" ] && return 0
+  done
+  echo -e "${RED}Error:${NC} No themes found in ${THEMES_DIR}"
+  echo "  Run the script from the cloned repo, or set CWS_THEMES_DIR."
+  exit 1
 }
 
 # Get available languages from theme files
@@ -90,7 +105,8 @@ _get_themes_for_lang() {
   echo "${themes[@]}"
 }
 
-# Arrow-key selector: returns selected index
+# Arrow-key selector: puts the selected index in SELECTED
+# (set -e라서 순번을 종료 코드로 돌려주면 0번이 아닐 때 스크립트가 꺼진다)
 # Usage: _select "prompt" "${options[@]}"
 _select() {
   local prompt="$1"
@@ -112,9 +128,9 @@ _select() {
     # Render options
     for ((i = 0; i < count; i++)); do
       if [ $i -eq $selected ]; then
-        printf "\r  ${CYAN}❯${NC} ${BOLD}%s${NC}  \n" "${options[$i]}"
+        printf "\r  ${CYAN}❯${NC} ${BOLD}%b${NC}  \n" "${options[$i]}"
       else
-        printf "\r    ${DIM}%s${NC}  \n" "${options[$i]}"
+        printf "\r    ${DIM}%b${NC}  \n" "${options[$i]}"
       fi
     done
 
@@ -123,8 +139,8 @@ _select() {
     if [[ "$key" == $'\x1b' ]]; then
       read -rsn2 key
       case "$key" in
-        '[A') ((selected > 0)) && ((selected--)) ;;          # Up
-        '[B') ((selected < count - 1)) && ((selected++)) ;;  # Down
+        '[A') if ((selected > 0)); then selected=$((selected - 1)); fi ;;          # Up
+        '[B') if ((selected < count - 1)); then selected=$((selected + 1)); fi ;;  # Down
       esac
     elif [[ "$key" == "" ]]; then
       # Enter pressed
@@ -138,7 +154,7 @@ _select() {
   # Show cursor
   tput cnorm 2>/dev/null || true
 
-  return $selected
+  SELECTED=$selected
 }
 
 # Interactive install flow: language → theme → confirm
@@ -163,7 +179,7 @@ cmd_install_interactive() {
   done
 
   _select "${BOLD}Language:${NC}" "${lang_options[@]}"
-  local lang_idx=$?
+  local lang_idx=$SELECTED
   local chosen_lang="${langs[$lang_idx]}"
 
   echo ""
@@ -184,7 +200,7 @@ cmd_install_interactive() {
   done
 
   _select "${BOLD}Theme:${NC}" "${theme_options[@]}"
-  local theme_idx=$?
+  local theme_idx=$SELECTED
   local chosen_theme="${themes[$theme_idx]}"
 
   echo ""
@@ -440,7 +456,12 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --version|-v) echo "custom-word-spin v${VERSION}"; exit 0 ;;
-    --mode) MODE="$2"; shift 2 ;;
+    --mode)
+      case "${2:-}" in
+        replace|append) MODE="$2"; shift 2 ;;
+        *) echo -e "${RED}Error:${NC} --mode must be 'replace' or 'append'."; exit 1 ;;
+      esac
+      ;;
     *) POSITIONAL+=("$1"); shift ;;
   esac
 done
@@ -448,6 +469,10 @@ done
 set -- "${POSITIONAL[@]:-}"
 
 COMMAND="${1:-}"
+
+case "$COMMAND" in
+  list|preview|install|mix) require_themes ;;
+esac
 
 case "$COMMAND" in
   list)
